@@ -1,0 +1,44 @@
+# Magntre ledger contract
+
+The contract of a Magntre ledger: what a plugin that calls a ledger can rely on, and what a ledger has to do to
+take another one's place. It is in early development and has no release.
+
+It is two things, which together are all that an implementation or a caller in any language gets:
+
+- the [`.proto` files](proto/magntre/ledger/v1/ledger.proto), package `magntre.ledger.v1`;
+- the [written behaviour](docs/plugins/README.md): keys, scopes, methods, statuses and what a caller does.
+
+There is no server, client or generated code here. Calls are authorised by tokens of the
+[platform core](https://github.com/magntre/core).
+[`magntre/ledger`](https://github.com/magntre/ledger) is one implementation.
+
+## Depending on it
+
+Copy the folders `proto/` and `docs/plugins/` at one commit into your repository, record the commit beside the
+copy, and generate code from your copy with the tools of your language. Do not edit the copy. To move to a
+later commit, copy both folders again, and first read what changed in the written behaviour.
+
+## Versions
+
+From release 0.1, changes within a major version only add: messages, methods and fields with new numbers, and a
+number is never reused. Before 1.0 the second number is the major version, so 0.2 may break what 0.1 did and
+0.1.1 may not. Before release 0.1 the contract can change in any way.
+
+What a caller can observe is part of the contract, not only the shape of the messages: which calls are refused
+and with what reason, how a repeat is told from a conflict, defaults and ordering. A change that makes a request
+that worked fail, or that gives a caller a new reason to handle, is not an addition. A new request field that is
+part of what a repeat must match compares as its default when it is absent.
+
+Each release has notes that say what a caller has to do, written from
+[the template](docs/releases/TEMPLATE.md).
+
+## Development
+
+You need Git and Docker with the Compose plugin. Every tool runs in a container through `./dev`:
+
+    ./dev check            what the CI build runs: lint, format and checks of the text
+    ./dev buf format -w    formats the .proto files
+
+## License
+
+[Apache License 2.0](LICENSE).
