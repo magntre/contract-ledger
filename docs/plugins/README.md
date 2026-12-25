@@ -75,6 +75,7 @@ plugin created it. The answer is the same in both cases.
 
 Creates an account in the ledger `ledger_id` under `external_id` and answers its `account_id`, a UUID in lower
 case. `ledger_id` is taken only as `CreateLedger` answers it: in lower case with its hyphens, and not all zeros.
+If the tenant has no ledger with it, also when another tenant has one, the answer is `NOT_FOUND`.
 
 `balance_rule` is required and never changes:
 
@@ -103,9 +104,9 @@ case. The entry is stored whole or not at all, and is never changed afterwards.
 | `external_id` | a key, as under [Keys](#keys), unique among the entries of the ledger |
 | `posting_date` | `YYYY-MM-DD`, any date but `0001-01-01` |
 | `lines` | at least one and at most 1,000; their order is part of the entry |
-| `reverses_entry_id` | empty, or the `entry_id` of an entry of the ledger that this entry reverses in full (see [Reversing an entry](#reversing-an-entry)) |
-| `side` | `SIDE_DEBIT` or `SIDE_CREDIT` |
-| `amount` | minor units as a decimal number: digits only, no sign, space or leading zero, above zero and at most 170141183460469231731687303715884105727 |
+| `reverses_entry_id` | empty, or the `entry_id` of an entry of the ledger that this entry reverses in full (see [Reversing an entry](#reversing-an-entry)). Taken only as `AppendEntry` answers it: in lower case with its hyphens, and not all zeros |
+| `side` | `SIDE_DEBIT` or `SIDE_CREDIT`; any other value, also an unknown number, is refused with `UNDEFINED_SIDE` |
+| `amount` | minor units as a decimal number: digits only, no sign, space or leading zero, above zero and at most 170141183460469231731687303715884105727. `0` is refused with `ZERO_AMOUNT_LINE`; any other text that breaks this, such as an empty one or `007`, is a malformed field |
 | `currency` | 1 to 16 characters: `A` to `Z` and digits, starting with a letter, with a single `.`, `-` or `_` between them |
 
 In each currency the debits equal the credits, and each side's total is at most the largest amount. The request
@@ -131,7 +132,7 @@ answers `UNAVAILABLE` each time it is sent.
 | the entry to reverse is already reversed | `FAILED_PRECONDITION` | `magntre-refusal`, `magntre-reversed-by-entry-id` | does not send it again; reads that entry with `GetEntry` |
 | no entry to reverse | `NOT_FOUND` | `magntre-refusal` | fixes the request |
 | the reversal is not a mirror, or is dated too early | `INVALID_ARGUMENT` | `magntre-refusal` | fixes the request |
-| the entry breaks a rule | `INVALID_ARGUMENT` | `magntre-refusal`, and `magntre-currency` where one applies | fixes the request |
+| the entry breaks a rule, or a `side` is neither debit nor credit | `INVALID_ARGUMENT` | `magntre-refusal`, and `magntre-currency` where one applies | fixes the request |
 | a field is malformed, and the message names it | `INVALID_ARGUMENT` | | fixes the request |
 
 #### Reversing an entry
@@ -150,9 +151,29 @@ request again, under this key or another. Read the entry of `magntre-reversed-by
 taken back. The first entry stays reversed by the first reversal, so to book it anew, append an ordinary entry
 without `reverses_entry_id`.
 
-These refusals are answered in this order: `NO_SUCH_ENTRY`, `ALREADY_REVERSED`, `LINES_DO_NOT_MIRROR`,
-`DATE_BEFORE_REVERSED_ENTRY`. A repeat, or other content under a used key, is answered before them, and so is an
-entry that breaks a rule of its own, such as balancing. The period lock and the balance rules come after.
+#### Order of refusals
+
+An append that breaks more than one rule is answered for the first of these:
+
+1. the token, its scope, the limit on calls at once and the size of the request;
+2. a malformed field: `ledger_id`, `external_id`, `posting_date`, `reverses_entry_id`, then line by line
+   `account_id`, `amount`, `currency` and `side`. A `side` that is neither debit nor credit is refused at this
+   step too, but with `magntre-refusal` `UNDEFINED_SIDE`;
+3. `NO_LINES`;
+4. line by line in their order: `ZERO_AMOUNT_LINE`, or `AMOUNT_OVERFLOW` when this line takes the total of its side
+   in its currency past the largest amount;
+5. `UNBALANCED`;
+6. a repeat, or other content under a used key;
+7. `TOO_MANY_LINES`;
+8. for a reversal: `NO_SUCH_LEDGER` or `NO_SUCH_ENTRY`, then `ALREADY_REVERSED`, `LINES_DO_NOT_MIRROR` and
+   `DATE_BEFORE_REVERSED_ENTRY`;
+9. `PERIOD_LOCKED`;
+10. `NO_SUCH_LEDGER`;
+11. `NO_SUCH_ACCOUNT`;
+12. `OVERDRAWN`.
+
+Every step sees only the tenant's own ledgers: a ledger of another tenant has no key, entry or lock for this
+call.
 
 #### Refusal codes
 
@@ -176,6 +197,11 @@ The trailer `magntre-refusal` holds one of these:
 | `LINES_DO_NOT_MIRROR` | the lines are not those of the reversed entry with debit and credit swapped |
 | `DATE_BEFORE_REVERSED_ENTRY` | the posting date is before that of the reversed entry |
 | `LOCK_DATE_TOO_LATE`, `LOCK_TOKEN_ALSO_APPENDS`, `LOCK_TOKEN_UNBOUND`, `LOCK_CALLER_NOT_NAMED` | a lock is refused (see `LockPeriod`) |
+
+With `AMOUNT_OVERFLOW`, `magntre-currency` is that of the line at which step 4 refused. With
+`OVERDRAWN`, of the accounts that would break their rule the trailers name the one with the lowest `account_id`,
+compared as text, and of its currencies the lowest, compared byte for byte. With `UNBALANCED`, if several currencies
+differ, `magntre-currency` names one of them, and which one is not promised.
 
 ### `magntre.ledger.v1.LedgerService/GetBalance`
 
@@ -242,7 +268,8 @@ the entry. The order of the entry IDs of one day is not a promise of the order t
 
 `from` and `to` are required and written as `as_of` is, and `to` is not before `from`. `page_size` is the most
 lines to answer: 0 asks for the most the ledger answers, which is 1,000 unless its operator has set another
-number, up to 10,000, and a larger number is lowered to it. `page_token` is empty for the first page.
+number, up to 10,000, and a larger number is lowered to it. A negative one is malformed. `page_token` is empty for
+the first page.
 
 | Field of the answer | Holds |
 |---|---|
@@ -309,7 +336,10 @@ A caller granted `ledger.lock` can lock every ledger of its tenant. A grant cann
 The ledger refuses a lock whose token has no certificate thumbprint, or also lists `LedgerService/AppendEntry`, so
 that a fault in a posting program cannot close a ledger for good. So the caller that locks has a certificate and does
 not post. The ledger also locks only for a caller that the operator names, by the token's `sub`, in the ledger's
-configuration. It checks all of this before it reads the request's fields.
+configuration. A lock request that breaks several rules is answered for the first of these: the token, the scope
+`ledger.lock`, the limit on calls at once and the size of the request, as for an append; then
+`LOCK_TOKEN_ALSO_APPENDS`, `LOCK_TOKEN_UNBOUND` and `LOCK_CALLER_NOT_NAMED`; then a malformed `ledger_id`, a
+malformed `through`, `LOCK_DATE_TOO_LATE` and last the look-up of the ledger.
 
 | Request field | |
 | --- | --- |
