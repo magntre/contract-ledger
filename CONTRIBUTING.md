@@ -13,7 +13,7 @@ Thank you for your interest in the Magntre ledger contract. It is in early devel
 ## Development
 
 You need Git and Docker with the Compose plugin. Every tool runs in a container through `./dev`, and
-`./dev check` is what the CI build runs.
+CI runs `./dev check` and `./dev breaking`.
 
 ## Pull requests
 
